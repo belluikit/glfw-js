@@ -592,7 +592,12 @@ func (w *Window) SwapBuffers() error {
 var animationFrameChan = make(chan struct{}, 1)
 
 var animationFrameCallback = js.FuncOf(func(this js.Value, args []js.Value) any {
-	animationFrameChan <- struct{}{}
+	// One that nobody waited for is enough. Blocking here would stop the page:
+	// the browser waits for this function, and all of Go for the browser.
+	select {
+	case animationFrameChan <- struct{}{}:
+	default:
+	}
 
 	return nil
 })
