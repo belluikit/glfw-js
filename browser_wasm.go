@@ -191,9 +191,8 @@ func CreateWindow(_, _ int, title string, monitor *Monitor, share *Window) (*Win
 		imeProcessing := ke.Get("keyCode").Int() == 229 ||
 			(ke.Get("isComposing").Truthy() && ke.Get("isComposing").Bool())
 		if w.charCallback != nil && mods < 2 && !imeProcessing {
-			keyStr := ke.Get("key").String()
-			if len(keyStr) == 1 {
-				keyRune := []rune(keyStr)
+			// One character is a typed one, a longer name is a key's ("Enter").
+			if keyRune := []rune(ke.Get("key").String()); len(keyRune) == 1 {
 				go w.charCallback(w, keyRune[0])
 			}
 		}
