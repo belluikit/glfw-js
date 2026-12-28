@@ -65,17 +65,7 @@ func CreateWindow(_, _ int, title string, monitor *Monitor, share *Window) (*Win
 	document.Set("title", title)
 
 	// Use glfw hints.
-	attrs := defaultAttributes()
-	attrs.Alpha = (hints[AlphaBits] > 0)
-	if _, ok := hints[DepthBits]; ok {
-		attrs.Depth = (hints[DepthBits] > 0)
-	}
-	attrs.Stencil = (hints[StencilBits] > 0)
-	attrs.Antialias = (hints[Samples] > 0)
-	attrs.PremultipliedAlpha = (hints[PremultipliedAlpha] > 0)
-	attrs.PreserveDrawingBuffer = (hints[PreserveDrawingBuffer] > 0)
-	attrs.PreferLowPowerToHighPerformance = (hints[PreferLowPowerToHighPerformance] > 0)
-	attrs.FailIfMajorPerformanceCaveat = (hints[FailIfMajorPerformanceCaveat] > 0)
+	attrs := hintedAttributes()
 
 	// Create the WebGL context, unless a context-less window was requested via
 	// WindowHint(ClientAPI, NoAPI). With NoAPI the canvas is left bare so the
@@ -170,31 +160,14 @@ func CreateWindow(_, _ int, title string, monitor *Monitor, share *Window) (*Win
 
 		key := toKey(ke)
 
-		// Extend slice if needed.
-		neededSize := int(key) + 1
-		if neededSize > len(w.keys) {
-			w.keys = append(w.keys, make([]Action, neededSize-len(w.keys))...)
-		}
-		w.keys[key] = action
 		mods := toModifierKey(ke)
-		w.currentMods = mods
+		w.noteKey(key, action, mods)
 		if w.keyCallback != nil {
 			go w.keyCallback(w, key, -1, action, mods)
 		}
 
-		// An IME-processing key (keyCode 229 per MDN, or isComposing) must not
-		// synthesize a character: the composed text arrives through the DOM
-		// composition events on the host page's hidden input. The very first
-		// key of a composition reports isComposing=false (compositionstart has
-		// not fired yet) but already carries keyCode 229 — synthesizing from it
-		// leaked the first letter of every composition into the app (fyne#674).
-		imeProcessing := ke.Get("keyCode").Int() == 229 ||
-			(ke.Get("isComposing").Truthy() && ke.Get("isComposing").Bool())
-		if w.charCallback != nil && mods < 2 && !imeProcessing {
-			// One character is a typed one, a longer name is a key's ("Enter").
-			if keyRune := []rune(ke.Get("key").String()); len(keyRune) == 1 {
-				go w.charCallback(w, keyRune[0])
-			}
+		if char, ok := typedRune(ke, mods); ok && w.charCallback != nil {
+			go w.charCallback(w, char)
 		}
 
 		ke.Call("preventDefault")
@@ -206,14 +179,7 @@ func CreateWindow(_, _ int, title string, monitor *Monitor, share *Window) (*Win
 
 		key := toKey(ke)
 
-		// Extend slice if needed.
-		neededSize := int(key) + 1
-		if neededSize > len(w.keys) {
-			w.keys = append(w.keys, make([]Action, neededSize-len(w.keys))...)
-		}
-		w.keys[key] = Release
-
-		w.currentMods = toModifierKey(ke)
+		w.noteKey(key, Release, toModifierKey(ke))
 		if w.keyCallback != nil {
 			go w.keyCallback(w, key, -1, Release, w.currentMods)
 		}
@@ -375,6 +341,9 @@ func SwapInterval(interval int) error {
 }
 
 type Window struct {
+	// guest is set for a window on a canvas of the page's (CreateWindowOn).
+	guest *guest
+
 	canvas            js.Value
 	context           js.Value
 	requestFullscreen bool // requestFullscreen is set to true when fullscreen should be entered as soon as possible (in a user input handler).
@@ -573,16 +542,23 @@ func (w *Window) GetPos() (x, y int) {
 }
 
 func (w *Window) ShouldClose() bool {
-	return false
+	return w.guest != nil && w.guest.shouldClose
 }
 
 func (w *Window) SetShouldClose(value bool) {
+	if w.guest != nil {
+		w.guest.shouldClose = value
+		return
+	}
 	// TODO: Implement.
 	// THINK: What should happen in the browser if we're told to "close" the window. Do we destroy/remove the canvas? Or nothing?
 	//        Perhaps https://developer.mozilla.org/en-US/docs/Web/API/Window.close is relevant.
 }
 
 func (w *Window) SwapBuffers() error {
+	if w.guest != nil {
+		return nil // WaitFrame waits, once for all of them
+	}
 	<-animationFrameChan
 	w.requestAnimationFrame.Invoke(animationFrameCallback)
 
@@ -1045,6 +1021,9 @@ func (w *Window) GetClipboardString() string {
 }
 
 func (w *Window) SetTitle(title string) {
+	if w.guest != nil {
+		return // the title is the page's
+	}
 	document.Set("title", title)
 }
 
@@ -1057,6 +1036,10 @@ func (w *Window) Hide() {
 }
 
 func (w *Window) Destroy() {
+	if w.guest != nil {
+		w.destroyGuest()
+		return
+	}
 	document.Get("body").Call("removeChild", w.canvas)
 	if w.fullscreen {
 		if w.missing.fullscreen {
