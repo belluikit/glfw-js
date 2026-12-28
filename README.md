@@ -10,7 +10,9 @@ maintained for [Bellui](https://bellui.com)
 ([belluikit/bellui](https://github.com/belluikit/bellui)). The module path is
 `github.com/belluikit/glfw-js`. On the browser backend this fork lets a window
 be created without a WebGL context (`WindowHint(ClientAPI, NoAPI)`) and exposes
-its canvas (`Window.GetCanvas`) so it can host WebGPU, plus input fixes. It remains under the original
+its canvas (`Window.GetCanvas`) so it can host WebGPU, and lets windows draw on
+canvases a page already has (`CreateWindowOn`), several on one page, without
+taking the page's own input. It also has input fixes. It remains under the original
 [MIT License](LICENSE).
 
 Package glfw experimentally provides a glfw-like API
