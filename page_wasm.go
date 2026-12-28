@@ -27,8 +27,8 @@ var page struct {
 
 // guest is what a Window made by CreateWindowOn has besides the others.
 type guest struct {
-	extras   []js.Value // more elements that show the window, see AddElement
-	removers []func()   // take its listeners off
+	extras   []*extra // more elements that show the window, see AddElement
+	removers []func() // take its listeners off
 
 	tabLeaves func(back bool) bool
 	usesWheel func(xpos, ypos, xoff, yoff float64) bool
@@ -36,6 +36,12 @@ type guest struct {
 
 	shouldClose bool
 	hidden      bool // the page didn't show the canvas when it was last looked at
+}
+
+// extra is an element that shows a part of a window besides its canvas.
+type extra struct {
+	el   js.Value
+	stop func() // takes the listeners off it
 }
 
 // CreateWindowOn makes a window that draws on canvas, an element the page
@@ -63,7 +69,7 @@ func CreateWindowOn(canvas js.Value) (*Window, error) {
 
 	listenToPage()
 	page.windows = append(page.windows, w)
-	w.listenOn(canvas)
+	w.guest.removers = append(w.guest.removers, w.listenOn(canvas))
 
 	resized := js.FuncOf(func(js.Value, []js.Value) any {
 		w.checkSize()
@@ -118,9 +124,8 @@ func (w *Window) SetWheelCallback(uses func(xpos, ypos, xoff, yoff float64) bool
 	}
 }
 
-// SetOutsideCallback sets what is told of a press on the page outside
-// everything the window shows, and of the page scrolling or changing size,
-// while the window has more elements than its canvas (AddElement).
+// SetOutsideCallback sets what is told of a press on the page, by a button or a
+// finger, outside everything the window shows.
 func (w *Window) SetOutsideCallback(f func()) {
 	if w.guest != nil {
 		w.guest.outside = f
@@ -134,12 +139,12 @@ func (w *Window) AddElement(el js.Value) (remove func()) {
 	if w.guest == nil {
 		return func() {}
 	}
-	w.guest.extras = append(w.guest.extras, el)
-	stop := w.listenOn(el)
+	x := &extra{el: el, stop: w.listenOn(el)}
+	w.guest.extras = append(w.guest.extras, x)
 	return func() {
-		stop()
-		for i, x := range w.guest.extras {
-			if x.Equal(el) {
+		for i, other := range w.guest.extras {
+			if other == x {
+				x.stop()
 				w.guest.extras = append(w.guest.extras[:i:i], w.guest.extras[i+1:]...)
 				return
 			}
@@ -257,12 +262,15 @@ func listenToPage() {
 	})
 
 	// Capturing, as the page may stop an event on its way.
-	listen(document, "mousedown", func(me js.Value) {
-		tellOutside(windowOf(targetOf(me), true))
+	listen(document, "pointerdown", func(pe js.Value) {
+		on := windowOf(targetOf(pe), true)
+		for _, w := range page.windows {
+			if w != on && w.guest.outside != nil {
+				w.guest.outside()
+			}
+		}
 	}, true)
-	listen(js.Global(), "scroll", func(js.Value) { tellOutside(nil) }, true)
 	listen(js.Global(), "resize", func(js.Value) {
-		tellOutside(nil)
 		for _, w := range page.windows {
 			w.checkSize() // the pixel ratio changes with no change of element size
 		}
@@ -297,7 +305,7 @@ func windowOf(el js.Value, extras bool) *Window {
 			continue
 		}
 		for _, x := range w.guest.extras {
-			if x.Equal(el) {
+			if x.el.Equal(el) {
 				return w
 			}
 		}
@@ -312,16 +320,6 @@ func targetOf(ev js.Value) js.Value {
 		return path.Index(0)
 	}
 	return ev.Get("target")
-}
-
-// tellOutside tells every window with more elements than its canvas, except
-// the one given, that the page around it was used.
-func tellOutside(except *Window) {
-	for _, w := range page.windows {
-		if w != except && len(w.guest.extras) > 0 && w.guest.outside != nil {
-			w.guest.outside()
-		}
-	}
 }
 
 var forgetTab = js.FuncOf(func(js.Value, []js.Value) any {
@@ -401,18 +399,11 @@ func (w *Window) listenOn(el js.Value) (stop func()) {
 		listen(el, "contextmenu", func(me js.Value) { me.Call("preventDefault") }),
 		listen(el, "wheel", w.wheelEvent, map[string]any{"passive": false}),
 	}
-	stopped := false
-	stop = func() {
-		if stopped {
-			return
-		}
-		stopped = true
+	return func() {
 		for _, f := range stops {
 			f()
 		}
 	}
-	w.guest.removers = append(w.guest.removers, stop)
-	return stop
 }
 
 func (w *Window) wheelEvent(we js.Value) {
@@ -486,6 +477,9 @@ func (w *Window) destroyGuest() {
 	}
 	for _, remove := range w.guest.removers {
 		remove()
+	}
+	for _, x := range w.guest.extras {
+		x.stop()
 	}
 	w.guest.removers, w.guest.extras = nil, nil
 }
